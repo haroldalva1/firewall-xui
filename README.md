@@ -1,23 +1,127 @@
 #!/bin/bash
+# SISTEMA DE HARDENING AVANZADO PARA SERVIDORES LINUX - HUBX SECURITY
+# Versión ajustada según requerimientos específicos:
+# - SSH con root login permitido
+# - ICMP no bloqueado
+# - Reglas de firewall precisas
 
-# Resetear las reglas actuales
-sudo ufw reset
+# ===== CONFIGURACIONES PRINCIPALES =====
+LOG_DIR="/var/log/seguridad"
+IPS_ATACANTES="/etc/ips-atacantes.txt"
+FAIL2BAN_JAIL="/etc/fail2ban/jail.local"
+EMAIL_ALERTAS="tu@email.com"
 
-# Permitir únicamente los puertos necesarios en TCP y UDP
-sudo ufw default deny incoming
-sudo ufw default allow outgoing
+# PUERTOS PERMITIDOS (TCP/UDP)
+PUERTOS_ENTRADA_TCP="22,53,80,443,3306,8880,6379,31210,9000"
+PUERTOS_ENTRADA_UDP="53"
 
-# Puertos permitidos en TCP y UDP
-PORTS=("31210" "6379" "8880" "80" "53" "22" "443" "3306")
+# ===== INICIALIZACIÓN =====
+init_checks() {
+    [ "$(id -u)" -ne 0 ] && echo "✖ Error: Ejecuta como root!" && exit 1
+    mkdir -p "$LOG_DIR"/{fail2ban,audit,suricata}
+    touch "$IPS_ATACANTES"
+    chmod 600 "$IPS_ATACANTES"
+}
 
-for port in "${PORTS[@]}"
-do
-    sudo ufw allow "$port/tcp"
-    sudo ufw allow "$port/udp"
-done
+# ===== INSTALACIÓN DE HERRAMIENTAS =====
+install_dependencies() {
+    echo "➤ Instalando herramientas de seguridad..."
+    apt update && apt upgrade -y
+    apt install -y fail2ban suricata rkhunter chkrootkit lynis unhide psad auditd ufw
+    
+    # CrowdSec (next-gen Fail2Ban)
+    curl -s https://packagecloud.io/install/repositories/crowdsec/crowdsec/script.deb.sh | bash
+    apt install -y crowdsec crowdsec-firewall-bouncer
+}
 
-# Habilitar el firewall
-sudo ufw enable
+# ===== FIREWALL (REGLAS PRECISAS) =====
+configure_firewall() {
+    echo "➤ Configurando UFW con reglas específicas..."
+    ufw --force reset
+    
+    # Políticas por defecto (PERMITIR ICMP y salida)
+    ufw default allow outgoing
+    ufw default deny incoming
+    
+    # Permitir ICMP (ping)
+    ufw allow icmp
+    
+    # Habilitar puertos TCP especificados
+    for port in $(echo "$PUERTOS_ENTRADA_TCP" | tr "," " "); do
+        ufw allow "$port"/tcp
+    done
 
-# Mostrar el estado final
-sudo ufw status verbose
+    # Habilitar puertos UDP especificados
+    for port in $(echo "$PUERTOS_ENTRADA_UDP" | tr "," " "); do
+        ufw allow "$port"/udp
+    done
+
+    echo "y" | ufw enable
+    echo "🔥 Reglas aplicadas:"
+    ufw status numbered
+}
+
+# ===== HARDENING SSH (CON ROOT LOGIN) =====
+harden_ssh() {
+    echo "➤ Configurando SSH (puerto 22 con root login)..."
+    sed -i 's/^#PermitRootLogin.*/PermitRootLogin yes/' /etc/ssh/sshd_config
+    sed -i 's/^PasswordAuthentication.*/PasswordAuthentication no/' /etc/ssh/sshd_config
+    echo "MaxAuthTries 3" >> /etc/ssh/sshd_config
+    echo "ClientAliveInterval 300" >> /etc/ssh/sshd_config
+    systemctl restart sshd
+}
+
+# ===== FAIL2BAN + CROWDSEC =====
+configure_fail2ban() {
+    echo "➤ Activando protección contra brute force..."
+    cat > "$FAIL2BAN_JAIL" <<EOF
+[sshd]
+enabled = true
+port = 22
+maxretry = 3
+bantime = 1d
+findtime = 1h
+action = crowdsec[name=SSH]
+          iptables[name=SSH, port=22, protocol=tcp]
+EOF
+    cscli collections install crowdsecurity/linux crowdsecurity/sshd
+    systemctl restart crowdsec fail2ban
+}
+
+# ===== KERNEL HARDENING =====
+kernel_hardening() {
+    echo "➤ Reforzando seguridad del kernel..."
+    cat > /etc/sysctl.d/99-hubx-security.conf <<EOF
+# Anti-DDoS
+net.ipv4.tcp_syncookies = 1
+net.ipv4.tcp_max_syn_backlog = 2048
+
+# Mejorar rendimiento bajo ataque
+net.ipv4.tcp_syn_retries = 2
+net.ipv4.tcp_synack_retries = 2
+EOF
+    sysctl --system
+}
+
+# ===== MONITOREO =====
+automatic_scans() {
+    echo "➤ Programando escaneos automáticos..."
+    echo "/usr/bin/rkhunter --checkall --report-warnings-only | mail -s 'RKHunter Scan' $EMAIL_ALERTAS" > /etc/cron.daily/rkhunter
+    chmod +x /etc/cron.daily/rkhunter
+}
+
+# ===== EJECUCIÓN PRINCIPAL =====
+init_checks
+install_dependencies
+configure_firewall
+harden_ssh
+configure_fail2ban
+kernel_hardening
+automatic_scans
+
+echo "✅ Hardening completado con:"
+echo "- 🔥 Firewall: Puertos $PUERTOS_ENTRADA_TCP (TCP) y $PUERTOS_ENTRADA_UDP (UDP)"
+echo "- 🚫 ICMP permitido (ping)"
+echo "- 🛡️  SSH con root login habilitado (pero sin password)"
+echo "- 🚀 CrowdSec + Fail2Ban protegiendo contra ataques"
+echo "- 📈 Protección kernel contra DDoS"
