@@ -1,19 +1,19 @@
 #!/bin/bash
 # SISTEMA DE HARDENING AVANZADO PARA SERVIDORES LINUX - HUBX SECURITY
-# Versión ajustada según requerimientos específicos:
-# - SSH con root login permitido
-# - ICMP no bloqueado
-# - Reglas de firewall precisas
+# Versión ajustada con:
+# - Autenticación por contraseña en SSH habilitada
+# - Email de alertas configurado
 
 # ===== CONFIGURACIONES PRINCIPALES =====
 LOG_DIR="/var/log/seguridad"
 IPS_ATACANTES="/etc/ips-atacantes.txt"
 FAIL2BAN_JAIL="/etc/fail2ban/jail.local"
-EMAIL_ALERTAS="tu@email.com"
+EMAIL_ALERTAS="alvaurbano@gmail.com"  # Correo configurado
 
 # PUERTOS PERMITIDOS (TCP/UDP)
-PUERTOS_ENTRADA_TCP="22,53,80,443,3306,8880,6379,31210,9000"
+PUERTOS_ENTRADA_TCP="22,53,80,443,3306,8880,6379,31210,10000"
 PUERTOS_ENTRADA_UDP="53"
+RANGO_PUERTOS_TCP="45000:45800"  # Nuevo rango añadido
 
 # ===== INICIALIZACIÓN =====
 init_checks() {
@@ -61,14 +61,22 @@ configure_firewall() {
     ufw status numbered
 }
 
-# ===== HARDENING SSH (CON ROOT LOGIN) =====
+# ===== HARDENING SSH (CON AUTENTICACIÓN POR CONTRASEÑA) =====
 harden_ssh() {
-    echo "➤ Configurando SSH (puerto 22 con root login)..."
+    echo "➤ Configurando SSH (puerto 22 con autenticación por contraseña)..."
     sed -i 's/^#PermitRootLogin.*/PermitRootLogin yes/' /etc/ssh/sshd_config
-    sed -i 's/^PasswordAuthentication.*/PasswordAuthentication no/' /etc/ssh/sshd_config
+    sed -i 's/^PasswordAuthentication.*/PasswordAuthentication yes/' /etc/ssh/sshd_config  # Contraseña habilitada
+    sed -i 's/^ChallengeResponseAuthentication.*/ChallengeResponseAuthentication yes/' /etc/ssh/sshd_config
+    
     echo "MaxAuthTries 3" >> /etc/ssh/sshd_config
     echo "ClientAliveInterval 300" >> /etc/ssh/sshd_config
+    echo "UsePAM yes" >> /etc/ssh/sshd_config  # Requerido para autenticación por contraseña
+    
+    # Configuración de seguridad adicional
+    echo "AllowUsers tu_usuario" >> /etc/ssh/sshd_config  # Cambiar por tu usuario
     systemctl restart sshd
+    
+    echo "🔐 SSH configurado con autenticación por contraseña habilitada"
 }
 
 # ===== FAIL2BAN + CROWDSEC =====
@@ -108,6 +116,9 @@ automatic_scans() {
     echo "➤ Programando escaneos automáticos..."
     echo "/usr/bin/rkhunter --checkall --report-warnings-only | mail -s 'RKHunter Scan' $EMAIL_ALERTAS" > /etc/cron.daily/rkhunter
     chmod +x /etc/cron.daily/rkhunter
+    
+    echo "/usr/bin/lynis audit system | mail -s 'Lynis Audit' $EMAIL_ALERTAS" > /etc/cron.weekly/lynis
+    chmod +x /etc/cron.weekly/lynis
 }
 
 # ===== EJECUCIÓN PRINCIPAL =====
@@ -122,6 +133,7 @@ automatic_scans
 echo "✅ Hardening completado con:"
 echo "- 🔥 Firewall: Puertos $PUERTOS_ENTRADA_TCP (TCP) y $PUERTOS_ENTRADA_UDP (UDP)"
 echo "- 🚫 ICMP permitido (ping)"
-echo "- 🛡️  SSH con root login habilitado (pero sin password)"
-echo "- 🚀 CrowdSec + Fail2Ban protegiendo contra ataques"
+echo "- 🔐 SSH con autenticación por contraseña habilitada"
+echo "- 🛡️  Fail2Ban + CrowdSec protegiendo contra ataques brute force"
 echo "- 📈 Protección kernel contra DDoS"
+echo "- 📧 Alertas enviadas a alvaurbano@gmail.com"
